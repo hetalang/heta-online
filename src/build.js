@@ -1,109 +1,86 @@
-import { Builder, HetaLevelError } from 'heta-compiler/web';
+import { Builder, HetaLevelError, Logger } from 'heta-compiler/web';
 import packageFile from 'heta-compiler/package';
 import YAML from 'js-yaml';
 
-let contactMessage = `
- +-------------------------------------------------------------------+ 
- | Internal "Heta compiler" error, contact the developers.           | 
- | Create an issue: ${packageFile.bugs.url} | 
- | or mail to: ${packageFile.bugs.email}                                      | 
- +-------------------------------------------------------------------+ 
+const contactMessage = `
+ +-------------------------------------------------------------------+
+ | Internal "Heta compiler" error, contact the developers.           |
+ | Create an issue: ${packageFile.bugs.url} |
+ | or mail to: ${packageFile.bugs.email}                                      |
+ +-------------------------------------------------------------------+
 `;
 
-const levels = [
-    'debug', // 0
-    'info', // 1
-    'warn', // 2
-    'error', // 3
-    'crit' // 4
-];
+function writeConsole(value) {
+    postMessage({action: 'console', value});
+}
 
-self.onmessage = (evt) => {
-    const outputDict = {}; // {<filepath>: <Buffer>}
+self.onmessage = ({data: {files}}) => {
+    const outputDict = Object.create(null);
+    const logger = new Logger().addTransport((level, message, context) => {
+        if (level === 'debug') return;
 
-    // first lines in console
-    postMessage({action: 'console', value: 'heta build\n'});
+        //const code = context?.diagnosticCode ? `[${context.diagnosticCode}] ` : '';
+        const filename = context?.filename ? ` (${context.filename})` : '';
+        writeConsole(`[${level}]\t${message}${filename}\n`);
+    });
 
-    // === this part displays "send errors to developer" message ===
+    writeConsole('heta build\n');
+
     try {
-        var builder = main(evt.data.files, outputDict);
-    } catch (error) {
-        if (error.name === 'HetaLevelError') {
-            postMessage({action: 'console', value: 'Error: ' + error.message + '\n'});
-            postMessage({action: 'console', value: 'STOP!\n'});
+        const declaration = readDeclaration(files);
+        const builder = new Builder(declaration, (filename) => {
+            if (!Object.hasOwn(files, filename)) {
+                const error = new Error(`Module "${filename}" was not found.`);
+                // ModuleSystem reports ENOENT from the read handler as UNAVAILABLE_MODULE.
+                error.code = 'ENOENT';
+                throw error;
+            }
+            return Buffer.from(files[filename]);
+        }, (filename, content) => {
+            outputDict[filename] = Buffer.from(content, 'utf-8');
+        }, logger);
+        builder.run();
+
+        if (logger.hasErrors) {
+            writeConsole('Compilation ERROR! See logs.\n');
+            postMessage({action: 'finished', dict: outputDict});
         } else {
-            postMessage({action: 'console', value: contactMessage + '\n'});
-            postMessage({action: 'console', value: error.stack});
+            writeConsole('Compilation OK!\n');
+            postMessage({action: 'stop', dict: outputDict});
         }
-        
-        postMessage({action: 'console', value: '\n\n$ '});
-        
-        return; // BRAKE
-    }
-    
-    if (builder.container.hetaErrors().length > 0) {
-        postMessage({action: 'console', value: 'Compilation ERROR! See logs.\n'});
-        postMessage({action: 'finished', dict: outputDict});
-    } else {
-        postMessage({action: 'console', value: 'Compilation OK!\n'});
-        postMessage({action: 'stop', dict: outputDict});
+    } catch (error) {
+        if (error instanceof HetaLevelError) {
+            logger.error(error.message, error.opt);
+            writeConsole('STOP!\n');
+        } else {
+            writeConsole(contactMessage + '\n' + error.stack + '\n');
+        }
     }
 
-    postMessage({action: 'console', value: '\n$ '});
+    writeConsole('\n$ ');
 };
 
-function main(inputDict, outputDict) {
-    // set minimal log level
-    let logLevel = 'info';
-
-    // 0. empty declaration
-    let declaration = {options: {}, importModule: {}, export: []};
-    
-    // 1. declaration from file
-    // search
-    let declarationFileName = ['platform.json', 'platform.yml', 'platform'].find((x) => inputDict[x]);
-    let declarationBuffer = inputDict[declarationFileName];
-    
-    if (!declarationBuffer) {
-        postMessage({action: 'console', value: 'No declaration file, running with defaults...\nSTOP!\n\n$ '});
-    } else {
-        postMessage({action: 'console', value: `Running compilation with declaration file "${declarationFileName}"...\n`});
-        let declarationText = new TextDecoder('utf-8').decode(declarationBuffer);
-        try {
-          let declarationFromFile = YAML.load(declarationText);
-          if (typeof declarationFromFile !== 'object'){
-            throw new Error('Declation must be an object type.');
-          }
-          Object.assign(declaration, declarationFromFile);
-        } catch (e) {
-            postMessage({action: 'console', value: e.message + '\n'});
-
-            throw new HetaLevelError('Wrong format of declaration file.\n');
-        }
+function readDeclaration(files) {
+    const filename = ['platform.json', 'platform.yml', 'platform'].find(
+        (name) => Object.hasOwn(files, name)
+    );
+    if (!filename) {
+        writeConsole('No declaration file, running with defaults...\n');
+        return {};
     }
 
-    // specific transport function to output to console
-    let minLevelNum = levels.indexOf(logLevel);
-    let tr1 = (level, msg, opt, levelNum) => {
-        let value = `[${level}]\t${msg}\n`;
-        if (levelNum >= minLevelNum) {
-            postMessage({action: 'console', value: value});
+    writeConsole(`Running compilation with declaration file "${filename}"...\n`);
+    try {
+        const text = new TextDecoder().decode(files[filename]);
+        const declaration = YAML.load(text);
+        if (!declaration || typeof declaration !== 'object' || Array.isArray(declaration)) {
+            throw new Error('Declaration must be an object.');
         }
+        return declaration;
+    } catch (error) {
+        throw new HetaLevelError(`Wrong format of declaration file. ${error.message}`, {
+            diagnosticCode: 'INVALID_DECLARATION_FILE',
+            filename
+        });
     }
-
-    // 2. no other source in declaration
-    
-    // 3. run builder (set declaration defaults internally)
-    var builder = new Builder(declaration, (fn) => {
-        
-        let arrayBuffer = inputDict[fn]; // Uint8Array
-        if (!arrayBuffer) {
-            throw new HetaLevelError(`Module ${fn} is not found,`);
-        }
-        return Buffer.from(arrayBuffer); // Buffer
-    }, (fn, text) => {
-        outputDict[fn] = Buffer.from(text, 'utf-8');
-    }, [tr1]).run();
-
-    return builder;
 }
