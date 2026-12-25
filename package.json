@@ -1,6 +1,6 @@
 {
   "name": "heta-online",
-  "version": "0.1.24",
+  "version": "0.1.25",
   "description": "Web tool for converting Heta code to different languages.",
   "main": "src/index.js",
   "scripts": {
@@ -43,7 +43,7 @@
   },
   "dependencies": {
     "@viz-js/viz": "^3.2.3",
-    "heta-compiler": "^0.12.4",
+    "heta-compiler": "^0.12.5",
     "jquery": "^3.7.0",
     "js-yaml": "^4.2.0",
     "jszip": "^3.10.1",

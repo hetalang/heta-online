@@ -1,5 +1,13 @@
 # Change Log
 
+## 0.1.25
+
+- update heta-compiler to v0.12.5
+
+## 0.1.24
+
+- update heta-compiler to v0.12.4
+
 ## 0.1.23
 
 - update heta-compiler to v0.12.3
